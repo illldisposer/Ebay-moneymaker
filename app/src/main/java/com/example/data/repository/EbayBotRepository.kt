@@ -1,13 +1,18 @@
 package com.example.data.repository
 
+import android.content.Context
 import com.example.data.api.AliExpressClient
 import com.example.data.api.AliProduct
 import com.example.data.api.EbayBrowseClient
 import com.example.data.api.EbayItem
+import com.example.data.api.EbaySellClient
+import com.example.data.api.EbayUserToken
 import com.example.data.local.AppDatabase
 import com.example.data.local.entity.BotSettingEntity
 import com.example.data.local.entity.MatchEntity
 import com.example.data.local.entity.SystemLogEntity
+import com.example.data.local.entity.ebayTotal
+import com.example.data.listing.ListingGenerator
 import com.example.data.matching.ImageFingerprint
 import com.example.data.matching.ProductMatcher
 import kotlinx.coroutines.CoroutineScope
@@ -38,7 +43,8 @@ data class ScanResult(
 )
 
 class EbayBotRepository(
-    private val database: AppDatabase
+    private val database: AppDatabase,
+    private val context: Context
 ) {
     private val matchDao = database.matchDao()
     private val logDao = database.systemLogDao()
@@ -51,6 +57,8 @@ class EbayBotRepository(
     private val ebay = EbayBrowseClient(http)
     private val ali = AliExpressClient(http)
     private val fingerprint = ImageFingerprint(http)
+    private val ebaySell = EbaySellClient(http)
+    private val listingGenerator = ListingGenerator(context, http)
 
     val scannerMatches: Flow<List<MatchEntity>> = matchDao.getScannerMatches()
     val reviewQueue: Flow<List<MatchEntity>> = matchDao.getReviewQueue()
@@ -167,11 +175,23 @@ class EbayBotRepository(
                             coroutineContext.ensureActive()
                             checked.incrementAndGet()
                             try {
-                                when (processProduct(s, keyword, product)) {
+                                val (outcome, matchId) = processProduct(s, keyword, product)
+                                when (outcome) {
                                     ProductOutcome.AUTO -> autoCount.incrementAndGet()
                                     ProductOutcome.REVIEW -> reviewCount.incrementAndGet()
                                     ProductOutcome.UPDATED -> updated.incrementAndGet()
                                     ProductOutcome.DISCARDED -> discarded.incrementAndGet()
+                                }
+                                // Automatisches Einstellen nur für neu als sicher erkannte Treffer,
+                                // und nur wenn der Hauptschalter in den Einstellungen aktiv ist.
+                                if (outcome == ProductOutcome.AUTO && s.autoListEnabled && matchId != null) {
+                                    try {
+                                        generateListing(matchId)
+                                        publishToEbay(matchId)
+                                    } catch (e: Exception) {
+                                        if (e is kotlinx.coroutines.CancellationException) throw e
+                                        log("ERROR", "Auto-Einstellen fehlgeschlagen", "${product.title.take(60)}: ${e.message}", relatedId = product.productId, isError = true)
+                                    }
                                 }
                                 consecutiveErrors.set(0)
                             } catch (e: Exception) {
@@ -197,7 +217,7 @@ class EbayBotRepository(
 
     private enum class ProductOutcome { AUTO, REVIEW, UPDATED, DISCARDED }
 
-    private suspend fun processProduct(s: BotSettingEntity, keyword: String, product: AliProduct): ProductOutcome {
+    private suspend fun processProduct(s: BotSettingEntity, keyword: String, product: AliProduct): Pair<ProductOutcome, Long?> {
         // 1) eBay-Kandidaten: exakt per EAN, sonst per Suchbegriff (mit kürzerem Fallback)
         val gtin = ProductMatcher.extractGtin(product.title)
         var candidates: List<EbayItem> = emptyList()
@@ -216,7 +236,7 @@ class EbayBotRepository(
                 }
             }
         }
-        if (candidates.isEmpty()) return ProductOutcome.DISCARDED
+        if (candidates.isEmpty()) return ProductOutcome.DISCARDED to null
 
         // 2) Bekannte Paare: Entscheidung respektieren – offenes/behaltenes Paar nur aktualisieren, aussortierte ignorieren
         val open = mutableListOf<EbayItem>()
@@ -238,11 +258,11 @@ class EbayBotRepository(
                             updatedAt = System.currentTimeMillis()
                         )
                     )
-                    return ProductOutcome.UPDATED
+                    return ProductOutcome.UPDATED to existing.id
                 }
             }
         }
-        if (open.isEmpty()) return ProductOutcome.DISCARDED
+        if (open.isEmpty()) return ProductOutcome.DISCARDED to null
 
         // 3) Bewerten: EAN-Treffer sofort sicher, sonst Top-3 nach Titel lokal per Bild prüfen
         val best: CandidateScore = if (viaGtin) {
@@ -253,10 +273,10 @@ class EbayBotRepository(
                 .take(3)
             val aliHash = fingerprint.hashOf(product.imageUrl)
             byText.map { (item, text) -> scoreCandidate(product, aliHash, item, text) }
-                .maxByOrNull { it.confidence } ?: return ProductOutcome.DISCARDED
+                .maxByOrNull { it.confidence } ?: return ProductOutcome.DISCARDED to null
         }
 
-        if (best.confidence < s.minConfidence) return ProductOutcome.DISCARDED
+        if (best.confidence < s.minConfidence) return ProductOutcome.DISCARDED to null
         val status = if (best.confidence >= s.autoAcceptConfidence) "AUTO" else "REVIEW"
         val item = best.item
 
@@ -290,8 +310,9 @@ class EbayBotRepository(
                 status = status
             )
         )
-        if (inserted <= 0) return ProductOutcome.UPDATED
-        return if (status == "AUTO") ProductOutcome.AUTO else ProductOutcome.REVIEW
+        if (inserted <= 0) return ProductOutcome.UPDATED to null
+        val outcome = if (status == "AUTO") ProductOutcome.AUTO else ProductOutcome.REVIEW
+        return outcome to inserted
     }
 
     private fun pairKeyOf(product: AliProduct, item: EbayItem): String = "ali:${product.productId}|ebay:${item.itemId}"
@@ -399,5 +420,112 @@ class EbayBotRepository(
 
     suspend fun clearLogs() = withContext(Dispatchers.IO) {
         logDao.clearAllLogs()
+    }
+
+    // --- eBay-Login (User-OAuth) + automatisches Einstellen ---
+
+    /** URL zum Öffnen im Browser, um den eBay-Login zu starten. */
+    suspend fun ebayAuthorizeUrl(): String = withContext(Dispatchers.IO) {
+        ebaySell.authorizeUrl(settingDao.getSettingsOnce() ?: BotSettingEntity())
+    }
+
+    /** Tauscht den aus der Redirect-URL kopierten Code gegen Access-/Refresh-Token und speichert sie. */
+    suspend fun connectEbayLogin(code: String): String = withContext(Dispatchers.IO) {
+        val s = settingDao.getSettingsOnce() ?: BotSettingEntity()
+        val token = try {
+            ebaySell.exchangeCode(s, code)
+        } catch (e: Exception) {
+            log("ERROR", "eBay-Login fehlgeschlagen", e.message ?: "Unbekannter Fehler", isError = true)
+            throw e
+        }
+        persistToken(s, token)
+        log("CONNECTION", "eBay-Login verbunden", "Nutzer-Token gespeichert, automatisches Einstellen ist jetzt möglich.")
+        "eBay-Login verbunden."
+    }
+
+    private suspend fun persistToken(s: BotSettingEntity, token: EbayUserToken) {
+        val current = settingDao.getSettingsOnce() ?: s
+        settingDao.insertOrUpdate(
+            current.copy(
+                ebayUserAccessToken = token.accessToken,
+                ebayUserRefreshToken = token.refreshToken.ifBlank { current.ebayUserRefreshToken },
+                ebayUserTokenExpiresAt = token.expiresAtMillis
+            )
+        )
+    }
+
+    /**
+     * Generiert für einen Treffer einen neuen Titel/Beschreibung (KI) und ein umgewandeltes,
+     * öffentlich erreichbares Bild. Verändert noch nichts bei eBay.
+     */
+    suspend fun generateListing(matchId: Long): Unit = withContext(Dispatchers.IO) {
+        val match = matchDao.getById(matchId) ?: throw IllegalStateException("Treffer nicht gefunden.")
+        val sku = match.listingSku.ifBlank { "ALI-${match.aliProductId}" }
+        try {
+            val generated = listingGenerator.generate(match.aliTitle, match.aliImageUrl, match.aliCategory, sku)
+            matchDao.updateGenerated(
+                id = matchId,
+                status = "GENERATED",
+                title = generated.title,
+                imageUrl = generated.imageUrl,
+                sku = sku,
+                error = "",
+                now = System.currentTimeMillis()
+            )
+            log("LISTING", "Inhalt generiert", "${generated.title}", relatedId = match.pairKey)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            matchDao.updateGenerated(
+                id = matchId, status = "FAILED", title = "", imageUrl = "", sku = sku,
+                error = e.message ?: "Unbekannter Fehler", now = System.currentTimeMillis()
+            )
+            log("ERROR", "Generieren fehlgeschlagen", "${match.aliTitle.take(60)}: ${e.message}", relatedId = match.pairKey, isError = true)
+            throw e
+        }
+    }
+
+    /**
+     * Stellt einen zuvor generierten Treffer live bei eBay ein (Inventar-Objekt → Angebot → Veröffentlichen).
+     * Ruft [generateListing] automatisch nach, falls noch nichts generiert wurde.
+     */
+    suspend fun publishToEbay(matchId: Long): Unit = withContext(Dispatchers.IO) {
+        var match = matchDao.getById(matchId) ?: throw IllegalStateException("Treffer nicht gefunden.")
+        if (match.listingStatus != "GENERATED") {
+            generateListing(matchId)
+            match = matchDao.getById(matchId) ?: throw IllegalStateException("Treffer nicht gefunden.")
+        }
+
+        val s = settingDao.getSettingsOnce() ?: BotSettingEntity()
+        if (!s.hasListingSetup()) {
+            val msg = "Einstellen übersprungen: Richtlinien/Kategorie/Standort oder eBay-Login fehlen in den Einstellungen."
+            matchDao.updateListingResult(matchId, "FAILED", "", "", "", msg, System.currentTimeMillis())
+            throw IllegalStateException(msg)
+        }
+
+        try {
+            val accessToken = ebaySell.ensureAccessToken(s) { persistToken(s, it) }
+            val sellPrice = match.ebayTotal() * (1.0 + s.listingMarkupPercent / 100.0)
+
+            ebaySell.upsertInventoryItem(
+                settings = s,
+                accessToken = accessToken,
+                sku = match.listingSku,
+                title = match.generatedTitle,
+                description = "Neuwertiger Artikel, schneller Versand.",
+                imageUrls = listOf(match.generatedImageUrl),
+                quantity = s.listingQuantity
+            )
+            val offerId = ebaySell.createOffer(s, accessToken, match.listingSku, sellPrice, match.ebayCurrency.ifBlank { "EUR" })
+            val listingId = ebaySell.publishOffer(s, accessToken, offerId)
+            val listingUrl = ebaySell.listingUrl(s, listingId)
+
+            matchDao.updateListingResult(matchId, "LISTED", offerId, listingId, listingUrl, "", System.currentTimeMillis())
+            log("LISTING", "Bei eBay eingestellt", "${match.generatedTitle} · $listingUrl", relatedId = match.pairKey)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            matchDao.updateListingResult(matchId, "FAILED", "", "", "", e.message ?: "Unbekannter Fehler", System.currentTimeMillis())
+            log("ERROR", "Einstellen fehlgeschlagen", "${match.aliTitle.take(60)}: ${e.message}", relatedId = match.pairKey, isError = true)
+            throw e
+        }
     }
 }

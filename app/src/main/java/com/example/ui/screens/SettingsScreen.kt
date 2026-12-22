@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -53,7 +54,11 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     uiState: BotUiState,
     onSaveSettings: (BotSettingEntity) -> Unit,
-    onTestConnections: () -> Unit
+    onTestConnections: () -> Unit,
+    ebayAuthUrl: String? = null,
+    onStartEbayLogin: () -> Unit = {},
+    onSubmitEbayAuthCode: (String) -> Unit = {},
+    onDismissEbayAuthUrl: () -> Unit = {}
 ) {
     val s = uiState.settings
 
@@ -70,6 +75,16 @@ fun SettingsScreen(
     var autoConfidence by remember(s.autoAcceptConfidence) { mutableFloatStateOf(s.autoAcceptConfidence.toFloat()) }
     var autoAdjust by remember(s.autoAdjustThreshold) { mutableStateOf(s.autoAdjustThreshold) }
     var notifications by remember(s.notificationsEnabled) { mutableStateOf(s.notificationsEnabled) }
+
+    var ebayRuName by remember(s.ebayRuName) { mutableStateOf(s.ebayRuName) }
+    var fulfillmentPolicyId by remember(s.ebayFulfillmentPolicyId) { mutableStateOf(s.ebayFulfillmentPolicyId) }
+    var paymentPolicyId by remember(s.ebayPaymentPolicyId) { mutableStateOf(s.ebayPaymentPolicyId) }
+    var returnPolicyId by remember(s.ebayReturnPolicyId) { mutableStateOf(s.ebayReturnPolicyId) }
+    var merchantLocationKey by remember(s.ebayMerchantLocationKey) { mutableStateOf(s.ebayMerchantLocationKey) }
+    var defaultCategoryId by remember(s.ebayDefaultCategoryId) { mutableStateOf(s.ebayDefaultCategoryId) }
+    var markupPercent by remember(s.listingMarkupPercent) { mutableFloatStateOf(s.listingMarkupPercent.toFloat()) }
+    var autoListEnabled by remember(s.autoListEnabled) { mutableStateOf(s.autoListEnabled) }
+    var authCodeInput by remember { mutableStateOf("") }
 
     // Mindest-Sicherheit muss unter der Auto-Schwelle liegen
     LaunchedEffect(minConfidence, autoConfidence) {
@@ -122,6 +137,62 @@ fun SettingsScreen(
             SwitchRow("Auto-Schwelle aus Prüf-Entscheidungen lernen", autoAdjust) { autoAdjust = it }
         }
 
+        SettingsSection("eBay-Login (für automatisches Einstellen)") {
+            Text(
+                text = if (s.hasEbayUserToken()) "✓ Login verbunden" else "Noch nicht verbunden",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = if (s.hasEbayUserToken()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            )
+            KeyField("RuName (Redirect URL name, aus dem eBay Developer-Portal)", ebayRuName, secret = false, tag = "ebay_runame") { ebayRuName = it }
+            Text(
+                text = "Vorher speichern (Client ID/Secret + RuName), dann Login starten. Im Browser einloggen, aus der Adresse der Rückgabeseite den Teil hinter „code=“ kopieren und unten einfügen.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(onClick = onStartEbayLogin, modifier = Modifier.fillMaxWidth()) {
+                Text("eBay-Login im Browser starten")
+            }
+            if (ebayAuthUrl != null) {
+                val uriHandler = LocalUriHandler.current
+                LaunchedEffect(ebayAuthUrl) { runCatching { uriHandler.openUri(ebayAuthUrl) } }
+                OutlinedTextField(
+                    value = authCodeInput,
+                    onValueChange = { authCodeInput = it },
+                    label = { Text("Code aus der Rückgabe-URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(onClick = {
+                        onSubmitEbayAuthCode(authCodeInput)
+                        authCodeInput = ""
+                        onDismissEbayAuthUrl()
+                    }, enabled = authCodeInput.isNotBlank()) { Text("Verbinden") }
+                    OutlinedButton(onClick = onDismissEbayAuthUrl) { Text("Abbrechen") }
+                }
+            }
+        }
+
+        SettingsSection("Verkäufer-Richtlinien (einmalig im eBay Seller Hub einrichten)") {
+            KeyField("Fulfillment Policy ID (Versand)", fulfillmentPolicyId, secret = false, tag = "ebay_fulfillment_policy") { fulfillmentPolicyId = it }
+            KeyField("Payment Policy ID (Zahlung)", paymentPolicyId, secret = false, tag = "ebay_payment_policy") { paymentPolicyId = it }
+            KeyField("Return Policy ID (Rückgabe)", returnPolicyId, secret = false, tag = "ebay_return_policy") { returnPolicyId = it }
+            KeyField("Merchant Location Key (Standort)", merchantLocationKey, secret = false, tag = "ebay_location_key") { merchantLocationKey = it }
+            KeyField("Standard-Kategorie-ID", defaultCategoryId, secret = false, tag = "ebay_category_id") { defaultCategoryId = it }
+        }
+
+        SettingsSection("Titel-/Bild-Generierung und Auto-Einstellen") {
+            SliderRow("Preis-Aufschlag auf eBay-Vergleichspreis", markupPercent, 0f..100f, 20, suffix = " %") { markupPercent = it }
+            SwitchRow("Automatisch einstellen (sichere Treffer sofort live stellen)", autoListEnabled) { autoListEnabled = it }
+            Text(
+                text = "Achtung: eBay untersagt Dropshipping von einem anderen Marktplatz in den Nutzungsbedingungen – " +
+                    "auch mit neu generiertem Titel/Bild. Risiko: Kontosperrung. Erst testen, bevor der Schalter aktiv bleibt.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
         SettingsSection("App") {
             SwitchRow("Benachrichtigungs-Banner", notifications) { notifications = it }
         }
@@ -142,7 +213,15 @@ fun SettingsScreen(
                         minConfidence = minConfidence.roundToInt(),
                         autoAcceptConfidence = autoConfidence.roundToInt(),
                         autoAdjustThreshold = autoAdjust,
-                        notificationsEnabled = notifications
+                        notificationsEnabled = notifications,
+                        ebayRuName = ebayRuName.trim(),
+                        ebayFulfillmentPolicyId = fulfillmentPolicyId.trim(),
+                        ebayPaymentPolicyId = paymentPolicyId.trim(),
+                        ebayReturnPolicyId = returnPolicyId.trim(),
+                        ebayMerchantLocationKey = merchantLocationKey.trim(),
+                        ebayDefaultCategoryId = defaultCategoryId.trim(),
+                        listingMarkupPercent = markupPercent.roundToInt(),
+                        autoListEnabled = autoListEnabled
                     )
                 )
             },

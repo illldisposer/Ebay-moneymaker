@@ -46,4 +46,32 @@ interface MatchDao {
     /** Leert offene Ergebnisse, behält aber deine Entscheidungen (Behalten/Raus). */
     @Query("DELETE FROM matches WHERE status IN ('AUTO', 'REVIEW')")
     suspend fun clearUndecided(): Int
+
+    @Query(
+        """UPDATE matches SET listingStatus = :status, generatedTitle = :title, generatedImageUrl = :imageUrl,
+           listingSku = :sku, listingError = :error, updatedAt = :now WHERE id = :id"""
+    )
+    suspend fun updateGenerated(
+        id: Long,
+        status: String,
+        title: String,
+        imageUrl: String,
+        sku: String,
+        error: String,
+        now: Long
+    )
+
+    @Query(
+        """UPDATE matches SET listingStatus = :status, ebayOfferId = :offerId, ebayListingId = :listingId,
+           ebayListingUrl = :listingUrl, listingError = :error, listedAt = :now, updatedAt = :now WHERE id = :id"""
+    )
+    suspend fun updateListingResult(
+        id: Long,
+        status: String,
+        offerId: String,
+        listingId: String,
+        listingUrl: String,
+        error: String,
+        now: Long
+    )
 }
