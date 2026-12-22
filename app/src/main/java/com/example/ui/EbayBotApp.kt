@@ -73,6 +73,8 @@ enum class ScreenTab(val title: String, val icon: ImageVector) {
 fun EbayBotApp(viewModel: EbayBotViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val ebayTest by viewModel.ebayTest.collectAsStateWithLifecycle()
+    val ebayAuthUrl by viewModel.ebayAuthUrl.collectAsStateWithLifecycle()
+    val listingActionIds by viewModel.listingActionIds.collectAsStateWithLifecycle()
     var currentTab by remember { mutableStateOf(ScreenTab.SCANNER) }
 
     // Auto dismiss notification banner after 5 seconds
@@ -241,7 +243,10 @@ fun EbayBotApp(viewModel: EbayBotViewModel) {
                         onOpenReview = { currentTab = ScreenTab.REVIEW },
                         ebayTest = ebayTest,
                         onRunEbayTest = { viewModel.runEbayTest(it) },
-                        onClearEbayTest = { viewModel.clearEbayTest() }
+                        onClearEbayTest = { viewModel.clearEbayTest() },
+                        listingActionIds = listingActionIds,
+                        onGenerateListing = { viewModel.generateListing(it) },
+                        onPublishToEbay = { viewModel.publishToEbay(it) }
                     )
                     ScreenTab.REVIEW -> ReviewScreen(
                         uiState = uiState,
@@ -256,7 +261,11 @@ fun EbayBotApp(viewModel: EbayBotViewModel) {
                     ScreenTab.SETTINGS -> SettingsScreen(
                         uiState = uiState,
                         onSaveSettings = { viewModel.updateSettings(it) },
-                        onTestConnections = { viewModel.testConnections() }
+                        onTestConnections = { viewModel.testConnections() },
+                        ebayAuthUrl = ebayAuthUrl,
+                        onStartEbayLogin = { viewModel.startEbayLogin() },
+                        onSubmitEbayAuthCode = { viewModel.submitEbayAuthCode(it) },
+                        onDismissEbayAuthUrl = { viewModel.clearEbayAuthUrl() }
                     )
                 }
             }

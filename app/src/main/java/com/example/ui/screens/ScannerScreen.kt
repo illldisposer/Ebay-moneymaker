@@ -75,7 +75,10 @@ fun ScannerScreen(
     onOpenReview: () -> Unit,
     ebayTest: EbayTestState = EbayTestState(),
     onRunEbayTest: (String) -> Unit = {},
-    onClearEbayTest: () -> Unit = {}
+    onClearEbayTest: () -> Unit = {},
+    listingActionIds: Set<Long> = emptySet(),
+    onGenerateListing: (Long) -> Unit = {},
+    onPublishToEbay: (Long) -> Unit = {}
 ) {
     val settings = uiState.settings
     val keysMissing = !settings.hasEbayKeys() || !settings.hasAliKeys()
@@ -245,7 +248,15 @@ fun ScannerScreen(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
                 items(uiState.matches, key = { "match_${it.id}" }) { match ->
-                    MatchCard(match = match, onReject = { onRejectMatch(match.id) })
+                    MatchCard(
+                        match = match,
+                        onReject = { onRejectMatch(match.id) },
+                        autoListEnabled = settings.autoListEnabled,
+                        listingSetupReady = settings.hasListingSetup(),
+                        isBusy = match.id in listingActionIds,
+                        onGenerateListing = { onGenerateListing(match.id) },
+                        onPublishToEbay = { onPublishToEbay(match.id) }
+                    )
                 }
                 item { Spacer(modifier = Modifier.height(30.dp)) }
             }
@@ -271,7 +282,15 @@ fun ScannerScreen(
 }
 
 @Composable
-fun MatchCard(match: MatchEntity, onReject: () -> Unit) {
+fun MatchCard(
+    match: MatchEntity,
+    onReject: () -> Unit,
+    autoListEnabled: Boolean = false,
+    listingSetupReady: Boolean = false,
+    isBusy: Boolean = false,
+    onGenerateListing: () -> Unit = {},
+    onPublishToEbay: () -> Unit = {}
+) {
     val uriHandler = LocalUriHandler.current
     val diff = match.priceDiff()
     val diffColor = if (diff > 0) SuccessGreen else DangerRed
@@ -340,6 +359,96 @@ fun MatchCard(match: MatchEntity, onReject: () -> Unit) {
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) { Text("Falsch", style = MaterialTheme.typography.labelSmall) }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            ListingSection(
+                match = match,
+                autoListEnabled = autoListEnabled,
+                listingSetupReady = listingSetupReady,
+                isBusy = isBusy,
+                onGenerateListing = onGenerateListing,
+                onPublishToEbay = onPublishToEbay
+            )
+        }
+    }
+}
+
+@Composable
+private fun ListingSection(
+    match: MatchEntity,
+    autoListEnabled: Boolean,
+    listingSetupReady: Boolean,
+    isBusy: Boolean,
+    onGenerateListing: () -> Unit,
+    onPublishToEbay: () -> Unit
+) {
+    when (match.listingStatus) {
+        "LISTED" -> {
+            val uriHandler = LocalUriHandler.current
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "✓ Bei eBay eingestellt",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = SuccessGreen,
+                    modifier = Modifier.weight(1f)
+                )
+                if (match.ebayListingUrl.isNotBlank()) {
+                    TextButton(onClick = { runCatching { uriHandler.openUri(match.ebayListingUrl) } }) {
+                        Text("Ansehen", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+        else -> {
+            if (match.listingStatus == "FAILED" && match.listingError.isNotBlank()) {
+                Text(
+                    text = "Fehler: ${match.listingError}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+            if (match.listingStatus == "GENERATED" && match.generatedTitle.isNotBlank()) {
+                Text(
+                    text = "Neuer Titel: ${match.generatedTitle}",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = onGenerateListing,
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (isBusy) "…" else "Titel/Bild generieren", style = MaterialTheme.typography.labelSmall)
+                }
+                Button(
+                    onClick = onPublishToEbay,
+                    enabled = !isBusy && listingSetupReady,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (isBusy) "…" else "Bei eBay einstellen", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            if (!listingSetupReady) {
+                Text(
+                    text = "eBay-Login/Richtlinien/Kategorie erst in den Einstellungen einrichten.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (autoListEnabled) {
+                Text(
+                    text = "Automatisches Einstellen ist aktiv – neue sichere Treffer werden selbst eingestellt.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

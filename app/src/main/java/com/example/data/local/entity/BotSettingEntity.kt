@@ -30,7 +30,23 @@ data class BotSettingEntity(
     val autoAdjustThreshold: Boolean = true, // Auto-Schwelle aus Prüf-Entscheidungen lernen
 
     val notificationsEnabled: Boolean = true,
-    val lastScanRun: Long = 0L
+    val lastScanRun: Long = 0L,
+
+    // eBay Sell API (User-OAuth, Authorization-Code-Grant) – fürs automatische Einstellen
+    val ebayRuName: String = "", // "eBay Redirect URL name" aus dem Developer-Portal
+    val ebayUserAccessToken: String = "",
+    val ebayUserRefreshToken: String = "",
+    val ebayUserTokenExpiresAt: Long = 0L,
+    val ebayFulfillmentPolicyId: String = "",
+    val ebayPaymentPolicyId: String = "",
+    val ebayReturnPolicyId: String = "",
+    val ebayMerchantLocationKey: String = "",
+    val ebayDefaultCategoryId: String = "",
+
+    // Titel-/Bild-Neugenerierung + automatisches Einstellen
+    val autoListEnabled: Boolean = false, // Hauptschalter: AUS lassen, bis alles geprüft und eingerichtet ist
+    val listingMarkupPercent: Int = 20, // Aufschlag auf den eBay-Vergleichspreis für den eigenen Angebotspreis
+    val listingQuantity: Int = 1
 ) {
     fun hasEbayKeys(): Boolean = ebayClientId.isNotBlank() && ebayClientSecret.isNotBlank()
 
@@ -38,4 +54,15 @@ data class BotSettingEntity(
 
     fun keywordList(): List<String> =
         searchKeywords.split(",", ";", "\n").map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun hasEbayUserToken(): Boolean = ebayUserRefreshToken.isNotBlank()
+
+    /** Alles vorhanden, was zum tatsächlichen Einstellen bei eBay nötig ist. */
+    fun hasListingSetup(): Boolean =
+        hasEbayUserToken() &&
+            ebayFulfillmentPolicyId.isNotBlank() &&
+            ebayPaymentPolicyId.isNotBlank() &&
+            ebayReturnPolicyId.isNotBlank() &&
+            ebayMerchantLocationKey.isNotBlank() &&
+            ebayDefaultCategoryId.isNotBlank()
 }

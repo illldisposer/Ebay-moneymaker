@@ -42,7 +42,7 @@ data class EbayTestState(
 
 class EbayBotViewModel(application: Application) : AndroidViewModel(application) {
     private val database = AppDatabase.getDatabase(application)
-    private val repository = EbayBotRepository(database)
+    private val repository = EbayBotRepository(database, application.applicationContext)
 
     private val _isScanning = MutableStateFlow(false)
     private val _scanProgress = MutableStateFlow<String?>(null)
@@ -213,5 +213,69 @@ class EbayBotViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissNotification() {
         _notificationBanner.value = null
+    }
+
+    // --- eBay-Login + Listing-Aktionen ---
+
+    private val _ebayAuthUrl = MutableStateFlow<String?>(null)
+    val ebayAuthUrl: StateFlow<String?> = _ebayAuthUrl
+
+    private val _listingActionIds = MutableStateFlow<Set<Long>>(emptySet())
+    val listingActionIds: StateFlow<Set<Long>> = _listingActionIds
+
+    fun startEbayLogin() {
+        viewModelScope.launch {
+            try {
+                _ebayAuthUrl.value = repository.ebayAuthorizeUrl()
+            } catch (e: Exception) {
+                showNotification("eBay-Login konnte nicht gestartet werden: ${e.message}", isError = true)
+            }
+        }
+    }
+
+    fun clearEbayAuthUrl() {
+        _ebayAuthUrl.value = null
+    }
+
+    fun submitEbayAuthCode(code: String) {
+        if (code.isBlank()) return
+        viewModelScope.launch {
+            try {
+                repository.connectEbayLogin(code.trim())
+                showNotification("eBay-Login verbunden.", isError = false)
+            } catch (e: Exception) {
+                showNotification("eBay-Login fehlgeschlagen: ${e.message}", isError = true)
+            }
+        }
+    }
+
+    fun generateListing(matchId: Long) {
+        if (matchId in _listingActionIds.value) return
+        viewModelScope.launch {
+            _listingActionIds.value = _listingActionIds.value + matchId
+            try {
+                repository.generateListing(matchId)
+                showNotification("Titel/Bild generiert.", isError = false)
+            } catch (e: Exception) {
+                showNotification("Generieren fehlgeschlagen: ${e.message}", isError = true)
+            } finally {
+                _listingActionIds.value = _listingActionIds.value - matchId
+            }
+        }
+    }
+
+    fun publishToEbay(matchId: Long) {
+        if (matchId in _listingActionIds.value) return
+        viewModelScope.launch {
+            _listingActionIds.value = _listingActionIds.value + matchId
+            try {
+                repository.publishToEbay(matchId)
+                showNotification("Bei eBay eingestellt.", isError = false)
+            } catch (e: Exception) {
+                showNotification("Einstellen fehlgeschlagen: ${e.message}", isError = true)
+            } finally {
+                _listingActionIds.value = _listingActionIds.value - matchId
+            }
+        }
     }
 }

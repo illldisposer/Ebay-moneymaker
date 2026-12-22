@@ -12,6 +12,12 @@ import androidx.room.PrimaryKey
  *  - "REVIEW"   = unsicher, wartet im Menüpunkt "Prüfen" auf deine Entscheidung
  *  - "KEPT"     = von dir bestätigt (Behalten), erscheint im Scanner
  *  - "REJECTED" = von dir aussortiert (Raus), taucht nie wieder auf
+ *
+ * listingStatus:
+ *  - "NONE"      = noch nichts generiert
+ *  - "GENERATED" = neuer Titel/neues Bild liegt bereit, noch nicht bei eBay eingestellt
+ *  - "LISTED"    = live bei eBay
+ *  - "FAILED"    = Generieren oder Einstellen ist fehlgeschlagen (siehe listingError)
  */
 @Entity(
     tableName = "matches",
@@ -54,7 +60,18 @@ data class MatchEntity(
     val status: String,
     val decidedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+
+    // Neugenerierter Listing-Inhalt + Einstell-Status
+    val listingStatus: String = "NONE",
+    val generatedTitle: String = "",
+    val generatedImageUrl: String = "",
+    val listingSku: String = "",
+    val ebayOfferId: String = "",
+    val ebayListingId: String = "",
+    val ebayListingUrl: String = "",
+    val listingError: String = "",
+    val listedAt: Long? = null
 )
 
 fun MatchEntity.ebayTotal(): Double = ebayPrice + ebayShipping
